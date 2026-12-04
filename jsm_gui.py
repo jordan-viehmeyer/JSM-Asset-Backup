@@ -291,6 +291,14 @@ def create_app(host, capability):
                 if not selected:
                     raise ValueError("No matching schema folders in the snapshot.")
                 if not opts["dry_run"]:
+                    for key in selected:
+                        try:
+                            meta = assets._load_json(Path(opts["path"]) / key / assets.META_FILE)
+                        except (OSError, ValueError):
+                            raise ValueError("Cannot read schema metadata; check the selected snapshot.")
+                        if not isinstance(meta, dict) or meta.get("key") != key:
+                            raise ValueError("Schema folder names must match their metadata keys before restoring.")
+                if not opts["dry_run"]:
                     job_id = review_restore(opts, cfg, selected, session["csrf"])
                     session["job_id"] = job_id
                     return redirect(url_for("job_status", job_id=job_id), code=303)
