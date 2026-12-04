@@ -1,0 +1,10 @@
+services:
+  app:
+    build:
+      context: .
+      args:
+        INSTALL_AZURE: "${INSTALL_AZURE:-false}"
+    env_file: .env
+    user: "${DOCKER_UID:-1000}:${DOCKER_GID:-1000}"
+    volumes:
+      - ./jsm-assets-backups:/data
