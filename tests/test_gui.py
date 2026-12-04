@@ -219,11 +219,14 @@ class GuiTests(unittest.TestCase):
                         self.assertIn(b"inside your home directory", response.data)
                 backup.assert_not_called()
                 restore.assert_not_called()
-        for path in (str(inside_link), os.path.relpath(self.path), "~/" + str(Path(self.path).relative_to(home))):
+        accepted = [(str(home), str(home)), (str(inside_link), self.path),
+                    (os.path.relpath(self.path), self.path),
+                    ("~/" + str(Path(self.path).relative_to(home)), self.path)]
+        for path, expected in accepted:
             with self.subTest(path=path), patch.object(jsm_assets, "run_backup", return_value=0) as run:
                 response = self.post("/operation/backup", {"path": path, "delay": "0.3"})
                 self.assertIn(b"Activity: success", self.wait(response).data)
-                self.assertEqual(run.call_args.kwargs["output"], self.path)
+                self.assertEqual(run.call_args.kwargs["output"], expected)
 
     def test_responsiveness_baseline(self):
         release = threading.Event()
