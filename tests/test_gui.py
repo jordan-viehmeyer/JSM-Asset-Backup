@@ -55,7 +55,7 @@ class GuiTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         snap = Path(tmp.name) / "20260101" / "ASSET"
         snap.mkdir(parents=True)
-        (snap / jsm_assets.META_FILE).write_text("{}")
+        (snap / jsm_assets.META_FILE).write_text('{"key": "ASSET"}')
         return tmp.name
 
     def test_security_guards(self):
