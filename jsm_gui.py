@@ -125,9 +125,9 @@ def create_app(host, capability):
             raise ValueError("API delay must be between 0 and 3600 seconds.")
         try:
             safe_root = Path.home().resolve()
-            normalized_path = os.path.abspath(os.path.expanduser(path))
+            normalized_path = os.path.join(os.path.abspath(os.path.expanduser(path)), "")
             root = str(safe_root)
-            if normalized_path != root and not normalized_path.startswith(os.path.join(root, "")):
+            if not normalized_path.startswith(os.path.join(root, "")):
                 raise ValueError
             resolved_path = Path(normalized_path).resolve()
             if not (resolved_path == safe_root or safe_root in resolved_path.parents):
