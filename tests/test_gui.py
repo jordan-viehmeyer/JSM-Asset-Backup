@@ -198,6 +198,12 @@ class GuiTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
+    def test_gui_flag_launches_without_cli_configuration(self):
+        with patch.object(sys, "argv", ["jsm_assets.py", "--gui"]), \
+             patch.object(jsm_gui, "launch") as launch:
+            jsm_assets.main()
+            launch.assert_called_once_with()
+
     def test_existing_help_and_missing_configuration(self):
         script = str(Path(jsm_assets.__file__))
         help_result = subprocess.run([sys.executable, script, "backup", "--help"],
