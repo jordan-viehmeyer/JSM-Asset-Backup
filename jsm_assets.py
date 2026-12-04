@@ -887,7 +887,7 @@ def run_restore(cfg: Config, *, path: str, only: list[str],
 
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     km = snap / f"_restore_keymap_{ts}.json"
-    km.write_text(json.dumps(r.keymap, indent=2), encoding="utf-8")
+    _write_bytes(km, json.dumps(r.keymap, indent=2).encode("utf-8"))
     log.info(f"\n{'─' * 50}\nRestore finished: {r.stats}")
     log.info(f"Old-key -> new-key mapping written to {km}")
     if r.stats["unrestorable_values"]:
@@ -899,6 +899,15 @@ def run_restore(cfg: Config, *, path: str, only: list[str],
 # ── CLI ─────────────────────────────────────────────────────────────
 
 def main():
+    if sys.argv[1:] == ["--gui"]:
+        try:
+            from jsm_gui import launch
+        except ImportError as exc:
+            print("GUI dependencies missing; install requirements-gui.txt",
+                  file=sys.stderr)
+            sys.exit(1)
+        launch()
+        return
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s  %(levelname)-5s  %(message)s",

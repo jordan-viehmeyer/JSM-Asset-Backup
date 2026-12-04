@@ -1,0 +1,11 @@
+<h2>Confirm real restore</h2>
+<p>This will write to <strong>{{ site }}</strong> from <strong>{{ opts.path }}</strong>.</p>
+<p>Selected schemas: {{ selected|join(', ') }}</p>
+<p>Create structure: {{ 'yes' if opts.create_structure else 'no' }}. Overwrite: {{ 'yes' if opts.overwrite else 'no' }}.</p>
+<p>Restores read local files only. Some attribute types and other data cannot be restored; consult the documented limitations.</p>
+<form hx-post="/confirm" hx-target="#result">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="nonce" value="{{ nonce }}">
+<label class="check"><input type="checkbox" name="confirm" required> I confirm this restore and its write options.</label>
+<button type="submit">Confirm and start restore</button>
+</form>

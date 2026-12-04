@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content='{"includeIndicatorStyles":false}'>
+<title>JSM Assets backup and restore</title><link rel="stylesheet" href="/static/style.css">
+<script src="/static/htmx.min.js" defer></script></head>
+<body><main>
+<h1>JSM Assets backup and restore</h1>
+<p>Uses your existing environment and .env configuration. Backups and restores contain sensitive data.</p>
+<div class="forms">
+<section><h2>Backup</h2>
+<form hx-post="/operation/backup" hx-target="#result">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label for="output">Output directory</label>
+<input id="output" name="path" value="./jsm-assets-backups" required>
+<label for="backup-schemas">Schema keys, one per line (empty means all)</label>
+<textarea id="backup-schemas" name="schemas" rows="3"></textarea>
+<label for="backup-delay">API delay (seconds)</label>
+<input id="backup-delay" name="delay" type="number" min="0" max="3600" step="any" value="0.3" required>
+<label class="check"><input type="checkbox" name="azure"> Upload to configured Azure storage</label>
+<button type="submit">Start backup</button>
+</form></section>
+<section><h2>Restore</h2>
+<p>Local snapshots only. Run a dry run first; a real restore requires confirmation.</p>
+<form hx-post="/operation/restore" hx-target="#result">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label for="snapshot">Snapshot or parent directory</label>
+<input id="snapshot" name="path" required>
+<label for="restore-schemas">Schema keys, one per line (empty means all)</label>
+<textarea id="restore-schemas" name="schemas" rows="3"></textarea>
+<label for="restore-delay">API delay (seconds)</label>
+<input id="restore-delay" name="delay" type="number" min="0" max="3600" step="any" value="0.3" required>
+<label class="check"><input type="checkbox" name="create_structure"> Create missing structure</label>
+<label class="check"><input type="checkbox" name="overwrite"> Overwrite existing objects</label>
+<label class="check"><input type="checkbox" name="dry_run" checked> Dry run (preview only)</label>
+<button type="submit">Review restore</button>
+</form></section></div>
+<section id="result" aria-live="polite"><h2>Activity</h2><p>No operation started.</p></section>
+</main></body></html>

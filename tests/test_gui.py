@@ -1,0 +1,179 @@
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import jsm_assets
+import jsm_gui
+
+
+HOST = "127.0.0.1:12345"
+ORIGIN = {"Origin": f"http://{HOST}"}
+ENV = {"ATLASSIAN_SITE": "example.atlassian.net", "ATLASSIAN_EMAIL": "user@example.com",
+       "ATLASSIAN_API_TOKEN": "secret", "ATLASSIAN_CLOUD_ID": "",
+       "ATLASSIAN_WORKSPACE_ID": ""}
+
+
+class GuiTests(unittest.TestCase):
+    def setUp(self):
+        self.app = jsm_gui.create_app(HOST, "private-capability")
+        self.client = self.app.test_client()
+        self.env = patch.dict(os.environ, ENV)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.base = f"http://{HOST}"
+        self.client.post("/authenticate", base_url=self.base, headers=ORIGIN,
+                         data={"capability": "private-capability"})
+        with self.client.session_transaction(base_url=self.base) as sess:
+            self.csrf = sess["csrf"]
+
+    def post(self, url, data):
+        return self.client.post(url, base_url=self.base, headers=ORIGIN,
+                                data={"csrf": self.csrf, **data}, follow_redirects=True)
+
+    def wait(self, response):
+        for _ in range(100):
+            if b"Activity: running" not in response.data:
+                return response
+            time.sleep(.01)
+            response = self.client.get(response.request.path, base_url=self.base)
+        self.fail("job did not finish")
+
+    def snapshot(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        snap = Path(tmp.name) / "20260101" / "ASSET"
+        snap.mkdir(parents=True)
+        (snap / jsm_assets.META_FILE).write_text("{}")
+        return tmp.name
+
+    def test_security_guards(self):
+        self.assertEqual(self.client.get("/", base_url="http://evil.test").status_code, 400)
+        self.assertEqual(self.client.post("/operation/backup", base_url=self.base,
+                                          data={"csrf": self.csrf}).status_code, 403)
+        self.assertEqual(self.client.post("/operation/backup", base_url=self.base,
+                                          headers={"Origin": "http://evil.test"},
+                                          data={"csrf": self.csrf}).status_code, 403)
+        self.assertEqual(self.client.post("/operation/backup", base_url=self.base,
+                                          headers=ORIGIN, data={"csrf": "bad"}).status_code, 403)
+        anonymous = self.app.test_client()
+        self.assertEqual(anonymous.get("/status/test", base_url=self.base).status_code, 403)
+        self.assertEqual(anonymous.post("/authenticate", base_url=self.base, headers=ORIGIN,
+                                        data={"capability": "wrong"}).status_code, 403)
+
+    def test_backup_options_and_partial_failure(self):
+        with patch.object(jsm_assets, "run_backup", return_value=2) as run:
+            response = self.post("/operation/backup", {"path": "/tmp/backups",
+                "schemas": "ASSET\nVEND", "delay": "0.5", "azure": "on"})
+            response = self.wait(response)
+        self.assertIn(b"Activity: partial", response.data)
+        self.assertEqual(run.call_args.kwargs, {"output": "/tmp/backups", "only": ["ASSET", "VEND"],
+                                                "azure": True, "delay": .5})
+
+    def test_restore_dry_run_and_confirmation(self):
+        path = self.snapshot()
+        with patch.object(jsm_assets, "run_restore", return_value=0) as run:
+            preview = self.post("/operation/restore", {"path": path, "schemas": "ASSET",
+                                                       "dry_run": "on", "delay": "0.3"})
+            self.assertIn(b"Activity: success", self.wait(preview).data)
+            self.assertTrue(run.call_args.kwargs["dry_run"])
+            run.reset_mock()
+            review = self.post("/operation/restore", {"path": path, "schemas": "ASSET",
+                                                       "overwrite": "on", "delay": "0.3"})
+            self.assertIn(b"example.atlassian.net", review.data)
+            self.assertIn(b"20260101", review.data)
+            self.assertIn(b"ASSET", review.data)
+            self.assertIn(b"Overwrite: yes", review.data)
+            run.assert_not_called()
+            nonce = re.search(rb'name="nonce" value="([^"]+)', review.data).group(1).decode()
+            denied = self.post("/confirm", {"nonce": nonce})
+            self.assertIn(b"not confirmed", denied.data)
+            self.post("/confirm", {"nonce": nonce, "confirm": "on"})
+            run.assert_not_called()
+            review = self.post("/operation/restore", {"path": path, "schemas": "ASSET",
+                                                       "overwrite": "on", "delay": "0.3"})
+            nonce = re.search(rb'name="nonce" value="([^"]+)', review.data).group(1).decode()
+            done = self.post("/confirm", {"nonce": nonce, "confirm": "on"})
+            self.assertIn(b"Activity: success", self.wait(done).data)
+            self.assertEqual(run.call_args.kwargs["path"], str(Path(path) / "20260101"))
+            self.assertFalse(run.call_args.kwargs["create_structure"])
+            self.assertTrue(run.call_args.kwargs["overwrite"])
+            self.assertTrue(run.call_args.kwargs["assume_yes"])
+            self.post("/confirm", {"nonce": nonce, "confirm": "on"})
+            self.assertEqual(run.call_count, 1)
+
+    def test_failure_warnings_and_responsiveness(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def slow(*args, **kwargs):
+            release.wait(5)
+            jsm_assets.log.warning("secret https://example.invalid/?token=secret")
+            return 0
+
+        with patch.object(jsm_assets, "run_backup", side_effect=slow):
+            response = self.post("/operation/backup", {"path": "/tmp", "delay": "0.3"})
+            self.assertIn(b"running", response.data)
+            start = time.perf_counter()
+            self.assertEqual(self.client.get("/", base_url=self.base).status_code, 200)
+            self.assertLess(time.perf_counter() - start, .2)
+            release.set()
+            result = self.wait(response)
+            self.assertIn(b"Activity: partial", result.data)
+            self.assertNotIn(b"secret", result.data)
+        with patch.object(jsm_assets, "run_backup", side_effect=RuntimeError("secret")):
+            result = self.wait(self.post("/operation/backup", {"path": "/tmp", "delay": "0.3"}))
+            self.assertIn(b"Activity: failure", result.data)
+            self.assertNotIn(b"secret", result.data)
+
+    def test_invalid_configuration_and_inputs(self):
+        with patch.dict(os.environ, {"ATLASSIAN_SITE": "evil.example"}):
+            response = self.post("/operation/backup", {"path": "/tmp", "delay": "0.3"})
+            self.assertIn(b"ATLASSIAN_SITE must", response.data)
+        response = self.post("/operation/backup", {"path": "/tmp", "delay": "nan"})
+        self.assertIn(b"API delay", response.data)
+
+    def test_responsiveness_baseline(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        with patch.object(jsm_assets, "run_backup", side_effect=lambda *a, **k: release.wait(5) and 0):
+            self.post("/operation/backup", {"path": "/tmp", "delay": "0.3"})
+            times = []
+            for i in range(120):
+                start = time.perf_counter()
+                if i % 2:
+                    response = self.post("/operation/backup", {"path": "/tmp", "delay": "invalid"})
+                else:
+                    response = self.client.get("/", base_url=self.base)
+                self.assertEqual(response.status_code, 200)
+                if i >= 20:
+                    times.append((time.perf_counter() - start) * 1000)
+            release.set()
+        times.sort()
+        print(f"\nMocked-operation responsiveness: p95={times[94]:.2f} ms, max={times[-1]:.2f} ms")
+        self.assertLess(times[94], 200)
+
+
+class CliTests(unittest.TestCase):
+    def test_existing_help_and_missing_configuration(self):
+        script = str(Path(jsm_assets.__file__))
+        help_result = subprocess.run([sys.executable, script, "backup", "--help"],
+                                     capture_output=True, text=True)
+        self.assertEqual(help_result.returncode, 0)
+        self.assertIn("--schema", help_result.stdout)
+        env = os.environ.copy()
+        env.pop("ATLASSIAN_SITE", None)
+        result = subprocess.run([sys.executable, script, "backup"], env=env,
+                                cwd=tempfile.gettempdir(), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Missing required env var", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
