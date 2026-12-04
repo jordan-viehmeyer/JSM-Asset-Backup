@@ -117,8 +117,11 @@ def create_app(host, capability):
             raise ValueError("API delay must be between 0 and 3600 seconds.")
         try:
             resolved_path = Path(path).expanduser().resolve()
+            safe_root = Path.home().resolve()
+            if resolved_path != safe_root:
+                resolved_path.relative_to(safe_root)
         except (OSError, RuntimeError, ValueError):
-            raise ValueError("Enter a local directory path.")
+            raise ValueError("Enter a local directory path inside your home directory.")
         result = dict(path=str(resolved_path), only=keys, delay=delay)
         if kind == "backup":
             result["azure"] = request.form.get("azure") == "on"
