@@ -23,6 +23,9 @@ ENV = {"ATLASSIAN_SITE": "example.atlassian.net", "ATLASSIAN_EMAIL": "user@examp
 
 class GuiTests(unittest.TestCase):
     def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=Path.home())
+        self.addCleanup(tmp.cleanup)
+        self.path = str(Path(tmp.name).resolve())
         self.app = jsm_gui.create_app(HOST, "private-capability")
         self.client = self.app.test_client()
         self.env = patch.dict(os.environ, ENV)
@@ -52,12 +55,10 @@ class GuiTests(unittest.TestCase):
         self.fail("job did not finish")
 
     def snapshot(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        snap = Path(tmp.name) / "20260101" / "ASSET"
+        snap = Path(self.path) / "20260101" / "ASSET"
         snap.mkdir(parents=True)
         (snap / jsm_assets.META_FILE).write_text('{"key": "ASSET"}')
-        return tmp.name
+        return self.path
 
     def test_security_guards(self):
         self.assertEqual(self.client.get("/", base_url="http://evil.test").status_code, 400)
@@ -119,12 +120,13 @@ class GuiTests(unittest.TestCase):
                 jsm_gui.verify_target(cfg)
 
     def test_backup_options_and_partial_failure(self):
+        path = str(Path(self.path) / "backups")
         with patch.object(jsm_assets, "run_backup", return_value=2) as run:
-            response = self.post("/operation/backup", {"path": "/tmp/backups",
+            response = self.post("/operation/backup", {"path": path,
                 "schemas": "ASSET\nVEND", "delay": "0.5", "azure": "on"})
             response = self.wait(response)
         self.assertIn(b"Activity: partial", response.data)
-        self.assertEqual(run.call_args.kwargs, {"output": "/tmp/backups", "only": ["ASSET", "VEND"],
+        self.assertEqual(run.call_args.kwargs, {"output": path, "only": ["ASSET", "VEND"],
                                                 "azure": True, "delay": .5})
 
     def test_restore_dry_run_and_confirmation(self):
@@ -171,7 +173,7 @@ class GuiTests(unittest.TestCase):
             return 0
 
         with patch.object(jsm_assets, "run_backup", side_effect=slow):
-            response = self.post("/operation/backup", {"path": "/tmp", "delay": "0.3"})
+            response = self.post("/operation/backup", {"path": self.path, "delay": "0.3"})
             self.assertIn(b"running", response.data)
             start = time.perf_counter()
             self.assertEqual(self.client.get("/app", base_url=self.base, headers=CAPABILITY).status_code, 200)
@@ -189,27 +191,34 @@ class GuiTests(unittest.TestCase):
                                                                  "delay": "0.3", "dry_run": "on"}))
             self.assertIn(b"Activity: partial", result.data)
         with patch.object(jsm_assets, "run_backup", side_effect=RuntimeError("secret")):
-            result = self.wait(self.post("/operation/backup", {"path": "/tmp", "delay": "0.3"}))
+            result = self.wait(self.post("/operation/backup", {"path": self.path, "delay": "0.3"}))
             self.assertIn(b"Activity: failure", result.data)
             self.assertNotIn(b"secret", result.data)
 
     def test_invalid_configuration_and_inputs(self):
         with patch.dict(os.environ, {"ATLASSIAN_SITE": "evil.example"}):
-            response = self.post("/operation/backup", {"path": "/tmp", "delay": "0.3"})
+            response = self.post("/operation/backup", {"path": self.path, "delay": "0.3"})
             self.assertIn(b"ATLASSIAN_SITE must", response.data)
-        response = self.post("/operation/backup", {"path": "/tmp", "delay": "nan"})
+        response = self.post("/operation/backup", {"path": self.path, "delay": "nan"})
         self.assertIn(b"API delay", response.data)
 
     def test_responsiveness_baseline(self):
         release = threading.Event()
+        started = threading.Event()
         self.addCleanup(release.set)
-        with patch.object(jsm_assets, "run_backup", side_effect=lambda *a, **k: release.wait(5) and 0):
-            self.post("/operation/backup", {"path": "/tmp", "delay": "0.3"})
+
+        def slow(*args, **kwargs):
+            started.set()
+            return release.wait(5) and 0
+
+        with patch.object(jsm_assets, "run_backup", side_effect=slow):
+            self.post("/operation/backup", {"path": self.path, "delay": "0.3"})
+            self.assertTrue(started.wait(2), "backup worker did not start")
             times = []
             for i in range(120):
                 start = time.perf_counter()
                 if i % 2:
-                    response = self.post("/operation/backup", {"path": "/tmp", "delay": "invalid"})
+                    response = self.post("/operation/backup", {"path": self.path, "delay": "invalid"})
                 else:
                     response = self.client.get("/app", base_url=self.base, headers=CAPABILITY)
                 self.assertEqual(response.status_code, 200)
