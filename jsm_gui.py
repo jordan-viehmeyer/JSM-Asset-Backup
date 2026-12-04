@@ -1,5 +1,6 @@
 """Local, capability-protected browser interface for the Assets CLI."""
 
+import ast
 import logging
 import math
 import re
@@ -14,6 +15,37 @@ from flask import Flask, abort, redirect, render_template, request, session, url
 from waitress import create_server
 
 import jsm_assets as assets
+
+
+class TargetError(ValueError):
+    pass
+
+
+def verify_target(cfg):
+    response = requests.get(f"https://{cfg.site}/_edge/tenant_info", timeout=30,
+                            allow_redirects=False)
+    response.raise_for_status()
+    cloud_id = response.json()["cloudId"]
+    if not assets._UUID_RE.fullmatch(cloud_id):
+        raise TargetError("The site returned an invalid cloud ID.")
+    if cfg.cloud_id and cfg.cloud_id.lower() != cloud_id.lower():
+        raise TargetError("ATLASSIAN_CLOUD_ID does not match the configured site.")
+    response = requests.get(
+        f"https://api.atlassian.com/ex/jira/{cloud_id}/rest/servicedeskapi/assets/workspace",
+        auth=(cfg.email, cfg.token), headers={"Accept": "application/json"},
+        timeout=30, allow_redirects=False)
+    response.raise_for_status()
+    workspaces = [w.get("workspaceId") for w in response.json().get("values", [])]
+    workspaces = [w for w in workspaces if isinstance(w, str) and assets._UUID_RE.fullmatch(w)]
+    if cfg.workspace_id:
+        if cfg.workspace_id.lower() not in {w.lower() for w in workspaces}:
+            raise TargetError("ATLASSIAN_WORKSPACE_ID is not accessible on the configured site.")
+        workspace_id = cfg.workspace_id
+    elif workspaces:
+        workspace_id = workspaces[0]
+    else:
+        raise TargetError("No accessible Assets workspace found. Check Assets access and permissions.")
+    return cloud_id, workspace_id
 
 
 def create_app(host, capability):
@@ -56,7 +88,8 @@ def create_app(host, capability):
     def index():
         if not session.get("authenticated"):
             return render_template("login.html")
-        return render_template("index.html", csrf=session["csrf"])
+        return render_template("index.html", csrf=session["csrf"],
+                               job_id=session.get("job_id"))
 
     @app.post("/authenticate")
     def authenticate():
@@ -119,9 +152,12 @@ def create_app(host, capability):
                     message = "User, group, status, version, project and Confluence values are not restored."
                 else:
                     status = re.search(r"\b(4\d\d|5\d\d) (?:Client|Server) Error\b", message)
-                    message = ("An API request failed with HTTP " + status.group(1) +
+                    category = ("Reference linking" if "linking references" in message else
+                                "Attribute restore" if "attribute" in message.lower() else
+                                "Schema or object export/restore")
+                    message = (category + " failed with HTTP " + status.group(1) +
                                "; check authentication and permissions." if status else
-                               "Some work was skipped or failed. Review the local snapshot and CLI documentation.")
+                               category + " was skipped or failed. Review the snapshot and CLI documentation.")
             elif not any(mark in message for mark in (
                 "[dry-run]", "Backup complete:", "mapping written to", "Restore finished:"
             )):
@@ -129,6 +165,13 @@ def create_app(host, capability):
             if "Backup complete: " in message:
                 path = message.split("Backup complete: ", 1)[1]
                 message = f"Backup snapshot: {path}; summary: {path}/{assets.SUMMARY_FILE}"
+            if "Restore finished: " in message:
+                try:
+                    stats = ast.literal_eval(message.split("Restore finished: ", 1)[1])
+                    if stats.get("unresolved_refs", 0):
+                        self.job["warnings"] = True
+                except (ValueError, SyntaxError, AttributeError):
+                    self.job["warnings"] = True
             # API errors can contain URLs, asset data, or credentials.
             message = re.sub(r"https?://\S+", "[URL omitted]", message)
             for value in (self.job["token"], self.job["email"]):
@@ -189,6 +232,41 @@ def create_app(host, capability):
         threading.Thread(target=work, daemon=True).start()
         return job_id
 
+    def review_restore(opts, cfg, selected, csrf):
+        with lock:
+            if any(job["state"] == "running" for job in jobs.values()):
+                raise ValueError("An operation is already running. Wait for it to finish.")
+            job_id = secrets.token_urlsafe(24)
+            job = dict(state="running", activity=["Verifying the target site and workspace."])
+            jobs[job_id] = job
+
+        def verify():
+            try:
+                cloud_id, workspace_id = verify_target(cfg)
+                nonce = secrets.token_urlsafe(32)
+                with lock:
+                    now = time.monotonic()
+                    for key, item in list(confirmations.items()):
+                        if item[3] < now or item[2] == csrf:
+                            del confirmations[key]
+                    confirmations[nonce] = (opts, cfg.site, csrf, now + 600,
+                                             cloud_id, workspace_id)
+                    job.update(state="review", nonce=nonce, opts=opts, site=cfg.site,
+                               selected=selected, workspace_id=workspace_id, csrf=csrf)
+            except requests.HTTPError as exc:
+                status = exc.response.status_code if exc.response is not None else "unknown"
+                with lock:
+                    job.update(state="failure", activity=[f"Target verification returned HTTP {status}. Check authentication and permissions."])
+            except TargetError as exc:
+                with lock:
+                    job.update(state="failure", activity=[str(exc)])
+            except Exception:
+                with lock:
+                    job.update(state="failure", activity=["Could not verify the target site and workspace. Check connectivity and configuration."])
+
+        threading.Thread(target=verify, daemon=True).start()
+        return job_id
+
     @app.post("/operation/<kind>")
     def operation(kind):
         if kind not in ("backup", "restore"):
@@ -207,16 +285,11 @@ def create_app(host, capability):
                 if not selected:
                     raise ValueError("No matching schema folders in the snapshot.")
                 if not opts["dry_run"]:
-                    nonce = secrets.token_urlsafe(32)
-                    with lock:
-                        now = time.monotonic()
-                        for key, item in list(confirmations.items()):
-                            if item[3] < now or item[2] == session["csrf"]:
-                                del confirmations[key]
-                        confirmations[nonce] = (opts, cfg.site, session["csrf"], now + 600)
-                    return render_template("confirm.html", csrf=session["csrf"], nonce=nonce,
-                                           opts=opts, site=cfg.site, selected=selected)
+                    job_id = review_restore(opts, cfg, selected, session["csrf"])
+                    session["job_id"] = job_id
+                    return redirect(url_for("job_status", job_id=job_id), code=303)
             job_id = start(kind, opts, cfg)
+            session["job_id"] = job_id
             return redirect(url_for("job_status", job_id=job_id), code=303)
         except ValueError as exc:
             return render_template("error.html", error=str(exc))
@@ -232,7 +305,12 @@ def create_app(host, capability):
             cfg = config()
             if cfg.site != item[1]:
                 raise ValueError("The target site changed; review the restore again.")
+            if ((cfg.cloud_id and cfg.cloud_id.lower() != item[4].lower()) or
+                (cfg.workspace_id and cfg.workspace_id.lower() != item[5].lower())):
+                raise ValueError("The configured IDs changed; review the restore again.")
+            cfg.cloud_id, cfg.workspace_id = item[4], item[5]
             job_id = start("restore", item[0], cfg)
+            session["job_id"] = job_id
             return redirect(url_for("job_status", job_id=job_id), code=303)
         except ValueError as exc:
             return render_template("error.html", error=str(exc))
@@ -243,6 +321,12 @@ def create_app(host, capability):
             job = jobs.get(job_id)
             if not job:
                 abort(404)
+            if job["state"] == "review":
+                if job["csrf"] != session["csrf"]:
+                    abort(403)
+                return render_template("confirm.html", csrf=session["csrf"],
+                                       nonce=job["nonce"], opts=job["opts"], site=job["site"],
+                                       selected=job["selected"], workspace_id=job["workspace_id"])
             snapshot = {k: job[k] for k in ("state", "activity")}
             snapshot["activity"] = list(snapshot["activity"])
         return render_template("status.html", job=snapshot, job_id=job_id)

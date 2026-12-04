@@ -27,6 +27,11 @@ class GuiTests(unittest.TestCase):
         self.env = patch.dict(os.environ, ENV)
         self.env.start()
         self.addCleanup(self.env.stop)
+        self.verify = patch.object(jsm_gui, "verify_target",
+                                   return_value=("11111111-1111-1111-1111-111111111111",
+                                                 "22222222-2222-2222-2222-222222222222"))
+        self.verify.start()
+        self.addCleanup(self.verify.stop)
         self.base = f"http://{HOST}"
         self.client.post("/authenticate", base_url=self.base, headers=ORIGIN,
                          data={"capability": "private-capability"})
@@ -67,6 +72,28 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(anonymous.post("/authenticate", base_url=self.base, headers=ORIGIN,
                                         data={"capability": "wrong"}).status_code, 403)
 
+    def test_target_verification_rejects_mismatched_ids(self):
+        self.verify.stop()
+        cloud = "11111111-1111-1111-1111-111111111111"
+        workspace = "22222222-2222-2222-2222-222222222222"
+        with patch("jsm_gui.requests.get") as get:
+            get.return_value.json.side_effect = [
+                {"cloudId": cloud}, {"values": [{"workspaceId": workspace}]}]
+            cfg = jsm_assets.Config()
+            self.assertEqual(jsm_gui.verify_target(cfg), (cloud, workspace))
+            self.assertFalse(get.call_args_list[0].kwargs.get("auth"))
+            self.assertFalse(get.call_args_list[1].kwargs["allow_redirects"])
+            get.return_value.json.side_effect = [{"cloudId": cloud}]
+            cfg.cloud_id = "33333333-3333-3333-3333-333333333333"
+            with self.assertRaisesRegex(jsm_gui.TargetError, "does not match"):
+                jsm_gui.verify_target(cfg)
+            cfg.cloud_id = cloud
+            cfg.workspace_id = "33333333-3333-3333-3333-333333333333"
+            get.return_value.json.side_effect = [
+                {"cloudId": cloud}, {"values": [{"workspaceId": workspace}]}]
+            with self.assertRaisesRegex(jsm_gui.TargetError, "not accessible"):
+                jsm_gui.verify_target(cfg)
+
     def test_backup_options_and_partial_failure(self):
         with patch.object(jsm_assets, "run_backup", return_value=2) as run:
             response = self.post("/operation/backup", {"path": "/tmp/backups",
@@ -86,6 +113,7 @@ class GuiTests(unittest.TestCase):
             run.reset_mock()
             review = self.post("/operation/restore", {"path": path, "schemas": "ASSET",
                                                        "overwrite": "on", "delay": "0.3"})
+            review = self.wait(review)
             self.assertIn(b"example.atlassian.net", review.data)
             self.assertIn(b"20260101", review.data)
             self.assertIn(b"ASSET", review.data)
@@ -98,6 +126,7 @@ class GuiTests(unittest.TestCase):
             run.assert_not_called()
             review = self.post("/operation/restore", {"path": path, "schemas": "ASSET",
                                                        "overwrite": "on", "delay": "0.3"})
+            review = self.wait(review)
             nonce = re.search(rb'name="nonce" value="([^"]+)', review.data).group(1).decode()
             done = self.post("/confirm", {"nonce": nonce, "confirm": "on"})
             self.assertIn(b"Activity: success", self.wait(done).data)
@@ -127,6 +156,14 @@ class GuiTests(unittest.TestCase):
             result = self.wait(response)
             self.assertIn(b"Activity: partial", result.data)
             self.assertNotIn(b"secret", result.data)
+        def unresolved(*args, **kwargs):
+            jsm_assets.log.info("Restore finished: {'unresolved_refs': 2}")
+            return 0
+        path = self.snapshot()
+        with patch.object(jsm_assets, "run_restore", side_effect=unresolved):
+            result = self.wait(self.post("/operation/restore", {"path": path,
+                                                                 "delay": "0.3", "dry_run": "on"}))
+            self.assertIn(b"Activity: partial", result.data)
         with patch.object(jsm_assets, "run_backup", side_effect=RuntimeError("secret")):
             result = self.wait(self.post("/operation/backup", {"path": "/tmp", "delay": "0.3"}))
             self.assertIn(b"Activity: failure", result.data)

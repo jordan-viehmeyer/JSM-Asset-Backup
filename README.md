@@ -96,7 +96,10 @@ the same environment settings and optional packages as the CLI. Restore accepts
 only local files; download Azure snapshots first. The restore form defaults to
 dry run, with overwrite and structure creation off. Review the dry-run results,
 then uncheck dry run to review the resolved snapshot, target site, schemas and
-write options. Every real restore requires a separate explicit confirmation.
+write options. Before confirmation, the GUI verifies that the site's cloud ID
+and accessible workspace match any configured IDs, and shows the workspace.
+This verification makes API calls even when IDs are configured. Every real
+restore requires a separate explicit confirmation.
 The [restore limitations](#limitations) apply equally to the GUI.
 
 Operations run in a background thread; the activity area polls for status.

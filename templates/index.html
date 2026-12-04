@@ -35,5 +35,5 @@
 <label class="check"><input type="checkbox" name="dry_run" checked> Dry run (preview only)</label>
 <button type="submit">Review restore</button>
 </form></section></div>
-<section id="result" aria-live="polite"><h2>Activity</h2><p>No operation started.</p></section>
+<section id="result" aria-live="polite" {% if job_id %}hx-get="/status/{{ job_id }}" hx-trigger="load"{% endif %}><h2>Activity</h2><p>{{ 'Loading the last operation…' if job_id else 'No operation started.' }}</p></section>
 </main></body></html>
