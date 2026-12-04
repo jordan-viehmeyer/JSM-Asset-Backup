@@ -1,0 +1,7 @@
+<div {% if job.state == 'running' %}hx-get="/status/{{ job_id }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+<h2>Activity: {{ job.state }}</h2>
+{% if job.state == 'running' %}<p>Operation in progress; this page remains responsive.</p>{% endif %}
+{% if job.state == 'partial' %}<p role="alert">Partial failure or warnings: review the snapshot and limitations before relying on this run.</p>{% endif %}
+{% if job.state == 'failure' %}<p role="alert">Operation failed. It may have written some data.</p>{% endif %}
+{% if job.activity %}<ul>{% for line in job.activity %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+</div>
