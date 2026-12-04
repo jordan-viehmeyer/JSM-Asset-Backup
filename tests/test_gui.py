@@ -15,6 +15,7 @@ import jsm_gui
 
 HOST = "127.0.0.1:12345"
 ORIGIN = {"Origin": f"http://{HOST}"}
+CAPABILITY = {"X-JSM-Capability": "private-capability"}
 ENV = {"ATLASSIAN_SITE": "example.atlassian.net", "ATLASSIAN_EMAIL": "user@example.com",
        "ATLASSIAN_API_TOKEN": "secret", "ATLASSIAN_CLOUD_ID": "",
        "ATLASSIAN_WORKSPACE_ID": ""}
@@ -33,13 +34,13 @@ class GuiTests(unittest.TestCase):
         self.verify.start()
         self.addCleanup(self.verify.stop)
         self.base = f"http://{HOST}"
-        self.client.post("/authenticate", base_url=self.base, headers=ORIGIN,
+        self.client.post("/authenticate", base_url=self.base, headers={**ORIGIN, **CAPABILITY},
                          data={"capability": "private-capability"})
         with self.client.session_transaction(base_url=self.base) as sess:
             self.csrf = sess["csrf"]
 
     def post(self, url, data):
-        return self.client.post(url, base_url=self.base, headers=ORIGIN,
+        return self.client.post(url, base_url=self.base, headers={**ORIGIN, **CAPABILITY},
                                 data={"csrf": self.csrf, **data}, follow_redirects=True)
 
     def wait(self, response):
@@ -47,7 +48,7 @@ class GuiTests(unittest.TestCase):
             if b"Activity: running" not in response.data:
                 return response
             time.sleep(.01)
-            response = self.client.get(response.request.path, base_url=self.base)
+            response = self.client.get(response.request.path, base_url=self.base, headers=CAPABILITY)
         self.fail("job did not finish")
 
     def snapshot(self):
@@ -63,14 +64,37 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(self.client.post("/operation/backup", base_url=self.base,
                                           data={"csrf": self.csrf}).status_code, 403)
         self.assertEqual(self.client.post("/operation/backup", base_url=self.base,
-                                          headers={"Origin": "http://evil.test"},
+                                          headers={"Origin": "http://evil.test", **CAPABILITY},
                                           data={"csrf": self.csrf}).status_code, 403)
         self.assertEqual(self.client.post("/operation/backup", base_url=self.base,
-                                          headers=ORIGIN, data={"csrf": "bad"}).status_code, 403)
+                                          headers={**ORIGIN, **CAPABILITY}, data={"csrf": "bad"}).status_code, 403)
         anonymous = self.app.test_client()
-        self.assertEqual(anonymous.get("/status/test", base_url=self.base).status_code, 403)
-        self.assertEqual(anonymous.post("/authenticate", base_url=self.base, headers=ORIGIN,
+        self.assertEqual(anonymous.get("/status/test", base_url=self.base, headers=CAPABILITY).status_code, 403)
+        self.assertEqual(anonymous.post("/authenticate", base_url=self.base, headers={**ORIGIN, **CAPABILITY},
                                         data={"capability": "wrong"}).status_code, 403)
+
+    def test_cookie_replay_cannot_read_or_write_without_capability(self):
+        replay = self.app.test_client()
+        cookie = self.client.get_cookie("session", domain="127.0.0.1")
+        replay.set_cookie("session", cookie.value, domain="127.0.0.1")
+        shell = replay.get("/", base_url=self.base)
+        self.assertEqual(shell.status_code, 200)
+        self.assertNotIn(self.csrf.encode(), shell.data)
+        for path in ("/app", "/status/test"):
+            self.assertEqual(replay.get(path, base_url=self.base).status_code, 403)
+            self.assertEqual(replay.get(path, base_url=self.base,
+                                        headers={"X-JSM-Capability": "wrong"}).status_code, 403)
+        for path in ("/operation/restore", "/confirm"):
+            self.assertEqual(replay.post(path, base_url=self.base, headers=ORIGIN,
+                                         data={"csrf": self.csrf}).status_code, 403)
+        preflight = replay.options("/app", base_url=self.base, headers={
+            "Origin": "http://127.0.0.1:54321", "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "X-JSM-Capability"})
+        self.assertNotIn("Access-Control-Allow-Origin", preflight.headers)
+        self.assertIn(self.csrf.encode(), self.client.get(
+            "/app", base_url=self.base, headers=CAPABILITY).data)
+        self.assertEqual(self.app.test_client().get(
+            "/app", base_url=self.base, headers=CAPABILITY).status_code, 403)
 
     def test_target_verification_rejects_mismatched_ids(self):
         self.verify.stop()
@@ -150,7 +174,7 @@ class GuiTests(unittest.TestCase):
             response = self.post("/operation/backup", {"path": "/tmp", "delay": "0.3"})
             self.assertIn(b"running", response.data)
             start = time.perf_counter()
-            self.assertEqual(self.client.get("/", base_url=self.base).status_code, 200)
+            self.assertEqual(self.client.get("/app", base_url=self.base, headers=CAPABILITY).status_code, 200)
             self.assertLess(time.perf_counter() - start, .2)
             release.set()
             result = self.wait(response)
@@ -187,7 +211,7 @@ class GuiTests(unittest.TestCase):
                 if i % 2:
                     response = self.post("/operation/backup", {"path": "/tmp", "delay": "invalid"})
                 else:
-                    response = self.client.get("/", base_url=self.base)
+                    response = self.client.get("/app", base_url=self.base, headers=CAPABILITY)
                 self.assertEqual(response.status_code, 200)
                 if i >= 20:
                     times.append((time.perf_counter() - start) * 1000)

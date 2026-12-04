@@ -108,8 +108,9 @@ and restore keymaps remain on disk at the locations shown in activity. A failed
 run may already have written files or Jira data. Warnings can include skipped
 or unrestorable values, so review them before relying on a run.
 
-The service validates Host and Origin, uses a per-launch capability (in the URL
-fragment, not sent in HTTP requests), a signed same-site session and CSRF tokens.
+The service validates Host and Origin, uses a per-launch capability (initially in
+the URL fragment, then kept in origin-scoped session storage and sent in a
+custom request header), a signed same-site session and CSRF tokens.
 Templates escape displayed data and errors do not include raw API responses.
 This is not a multi-user security boundary against a privileged local user,
 browser extensions, shared browser profiles, or anyone who can read the terminal
@@ -137,14 +138,15 @@ repeated from the browser console after opening the private GUI URL:
 
 ```js
 const csrf = document.querySelector('input[name=csrf]').value;
+const capability = sessionStorage.getItem('jsm-capability');
 const times = [];
 for (let i = 0; i < 120; i++) {
   const start = performance.now();
   if (i % 2) await fetch('/operation/backup', {
-    method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+    method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded', 'X-JSM-Capability': capability},
     body: new URLSearchParams({csrf, path: '/tmp', delay: 'invalid'})
   });
-  else await fetch('/');
+  else await fetch('/app', {headers: {'X-JSM-Capability': capability}});
   if (i >= 20) times.push(performance.now() - start);
 }
 times.sort((a, b) => a - b);

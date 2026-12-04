@@ -62,6 +62,11 @@ def create_app(host, capability):
     def protect():
         if request.host != app.config["LOCAL_HOST"]:
             abort(400)
+        if request.endpoint not in ("index", "static"):
+            if not secrets.compare_digest(
+                request.headers.get("X-JSM-Capability", "").encode(), capability.encode()
+            ):
+                abort(403)
         if request.method == "POST":
             if request.headers.get("Origin") != f"http://{app.config['LOCAL_HOST']}":
                 abort(403)
@@ -86,8 +91,10 @@ def create_app(host, capability):
 
     @app.get("/")
     def index():
-        if not session.get("authenticated"):
-            return render_template("login.html")
+        return render_template("login.html")
+
+    @app.get("/app")
+    def app_page():
         return render_template("index.html", csrf=session["csrf"],
                                job_id=session.get("job_id"))
 
