@@ -93,7 +93,11 @@ debugger or development server. Do not proxy or forward the port.
 
 Enter schema keys one per line, or leave them blank for all. Azure upload uses
 the same environment settings and optional packages as the CLI. Restore accepts
-only local files; download Azure snapshots first. The restore form defaults to
+only local files; download Azure snapshots first. GUI backup and restore paths
+must resolve inside your home directory, including after following symlinks.
+Relative paths are interpreted from the directory where you launched the tool;
+the default backup path must therefore also be inside your home directory.
+The CLI can use paths outside the home directory. The restore form defaults to
 dry run, with overwrite and structure creation off. Review the dry-run results,
 then uncheck dry run to review the resolved snapshot, target site, schemas and
 write options. Before confirmation, the GUI verifies that the site's cloud ID
@@ -127,14 +131,11 @@ Run the repeatable, mocked-operation baseline and focused tests with:
 python3 -m unittest discover -s tests -v
 ```
 
-The baseline keeps a mocked backup running while issuing 100 alternating home
-and invalid-form requests after 20 warmups, measuring each response with a
-monotonic clock and asserting the 95th percentile is under 200 ms. On a
-4-vCPU AMD EPYC 7763 Linux runner with Python 3.12.3, the Flask test-client
-baseline measured p95 **0.51 ms**, maximum **0.60 ms**. A separate local
-Playwright browser run (100 alternating home and invalid-form requests after
-20 warmups) measured p95 **2.4 ms**, maximum **5.8 ms**. The latter can be
-repeated from the browser console after opening the private GUI URL:
+The baseline verifies that a mocked backup has started, then keeps it running
+while issuing 100 alternating home and invalid-form requests after 20 warmups.
+It measures each response with a monotonic clock and asserts that the 95th
+percentile is under 200 ms. A browser-side timing check can be run from the
+console after opening the private GUI URL:
 
 ```js
 const csrf = document.querySelector('input[name=csrf]').value;
@@ -144,7 +145,7 @@ for (let i = 0; i < 120; i++) {
   const start = performance.now();
   if (i % 2) await fetch('/operation/backup', {
     method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded', 'X-JSM-Capability': capability},
-    body: new URLSearchParams({csrf, path: '/tmp', delay: 'invalid'})
+    body: new URLSearchParams({csrf, path: '~', delay: 'invalid'})
   });
   else await fetch('/app', {headers: {'X-JSM-Capability': capability}});
   if (i >= 20) times.push(performance.now() - start);

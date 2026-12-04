@@ -3,6 +3,7 @@
 import ast
 import logging
 import math
+import os
 import re
 import secrets
 import threading
@@ -123,8 +124,12 @@ def create_app(host, capability):
         except ValueError:
             raise ValueError("API delay must be between 0 and 3600 seconds.")
         try:
-            resolved_path = Path(path).expanduser().resolve()
             safe_root = Path.home().resolve()
+            normalized_path = os.path.abspath(os.path.expanduser(path))
+            root = str(safe_root)
+            if normalized_path != root and not normalized_path.startswith(os.path.join(root, "")):
+                raise ValueError
+            resolved_path = Path(normalized_path).resolve()
             if not (resolved_path == safe_root or safe_root in resolved_path.parents):
                 raise ValueError
         except (OSError, RuntimeError, ValueError):

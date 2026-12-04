@@ -202,6 +202,29 @@ class GuiTests(unittest.TestCase):
         response = self.post("/operation/backup", {"path": self.path, "delay": "nan"})
         self.assertIn(b"API delay", response.data)
 
+    def test_paths_are_confined_to_home(self):
+        home = Path.home().resolve()
+        outside_link = Path(self.path) / "outside"
+        outside_link.symlink_to(home.parent, target_is_directory=True)
+        inside_link = Path(self.path) / "inside"
+        inside_link.symlink_to(self.path, target_is_directory=True)
+        rejected = [str(home.parent), str(home.parent / (home.name + "-sibling")),
+                    str(home / ".." / (home.name + "-sibling")), str(outside_link)]
+        for kind in ("backup", "restore"):
+            with patch.object(jsm_assets, "run_backup") as backup, \
+                 patch.object(jsm_assets, "run_restore") as restore:
+                for path in rejected:
+                    with self.subTest(kind=kind, path=path):
+                        response = self.post(f"/operation/{kind}", {"path": path, "delay": "0.3"})
+                        self.assertIn(b"inside your home directory", response.data)
+                backup.assert_not_called()
+                restore.assert_not_called()
+        for path in (str(inside_link), os.path.relpath(self.path), "~/" + str(Path(self.path).relative_to(home))):
+            with self.subTest(path=path), patch.object(jsm_assets, "run_backup", return_value=0) as run:
+                response = self.post("/operation/backup", {"path": path, "delay": "0.3"})
+                self.assertIn(b"Activity: success", self.wait(response).data)
+                self.assertEqual(run.call_args.kwargs["output"], self.path)
+
     def test_responsiveness_baseline(self):
         release = threading.Event()
         started = threading.Event()
