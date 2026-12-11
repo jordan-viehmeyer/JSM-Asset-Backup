@@ -41,6 +41,34 @@ pip install -r requirements.txt
 pip install -r requirements-azure.txt
 ```
 
+### Run with Docker
+
+Docker and Docker Compose can run the tool without installing Python locally:
+
+```bash
+cp env.example.txt .env
+chmod 600 .env
+mkdir -p jsm-assets-backups
+
+# Build the image, then back up to the mounted local folder
+DOCKER_UID=$(id -u) DOCKER_GID=$(id -g) docker compose run --rm app backup --output /data
+
+# Preview a restore from a snapshot in that folder
+DOCKER_UID=$(id -u) DOCKER_GID=$(id -g) docker compose run --rm app restore /data/20261119T143000Z --dry-run
+```
+
+Fill in `.env` before running a backup or restore. The image does not contain
+credentials, and `jsm-assets-backups` is mounted so snapshots remain on your
+host after the container exits. The UID/GID settings let the container write
+files as your host user; on systems without `id`, set `DOCKER_UID` and
+`DOCKER_GID` to the owner IDs of the backup folder, or omit them to use `1000`.
+To run the CLI directly, use `docker build -t jsm-assets-backup .` followed by
+`docker run --rm --user "$(id -u):$(id -g)" --env-file .env -v "$PWD/jsm-assets-backups:/data" jsm-assets-backup backup --output /data`.
+
+The Docker image installs the core requirements. To include optional Azure
+support, build with `INSTALL_AZURE=true docker compose build` before using
+`--azure`.
+
 ## 3. Configure (`.env`)
 
 ```bash
