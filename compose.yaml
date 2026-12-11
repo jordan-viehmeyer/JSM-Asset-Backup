@@ -5,6 +5,16 @@ services:
       args:
         INSTALL_AZURE: "${INSTALL_AZURE:-false}"
     env_file: .env
+    environment:
+      ATLASSIAN_SITE: "${ATLASSIAN_SITE-}"
+      ATLASSIAN_EMAIL: "${ATLASSIAN_EMAIL-}"
+      ATLASSIAN_API_TOKEN: "${ATLASSIAN_API_TOKEN-}"
+      ATLASSIAN_CLOUD_ID: "${ATLASSIAN_CLOUD_ID-}"
+      ATLASSIAN_WORKSPACE_ID: "${ATLASSIAN_WORKSPACE_ID-}"
+      AZURE_STORAGE_CONNECTION_STRING: "${AZURE_STORAGE_CONNECTION_STRING-}"
+      AZURE_STORAGE_ACCOUNT_URL: "${AZURE_STORAGE_ACCOUNT_URL-}"
+      AZURE_STORAGE_CONTAINER: "${AZURE_STORAGE_CONTAINER-jsm-assets-backups}"
+      AZURE_BLOB_PREFIX: "${AZURE_BLOB_PREFIX-jsm-assets-backup}"
     user: "${DOCKER_UID:-1000}:${DOCKER_GID:-1000}"
     volumes:
       - ./jsm-assets-backups:/data

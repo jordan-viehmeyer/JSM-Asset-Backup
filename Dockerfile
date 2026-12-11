@@ -12,4 +12,6 @@ RUN pip install --no-cache-dir -r requirements.txt \
 
 COPY jsm_assets.py .
 
+WORKDIR /data
+
 ENTRYPOINT ["python3", "/app/jsm_assets.py"]
