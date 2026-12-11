@@ -223,7 +223,7 @@ def create_app(host, capability):
                                               create_structure=opts["create_structure"],
                                               overwrite=opts["overwrite"],
                                               dry_run=opts["dry_run"], assume_yes=True,
-                                              delay=opts["delay"])
+                                              delay=opts["delay"], safe_root=Path.home().resolve())
                 state = "failure" if code not in (0, 2) else (
                     "partial" if code == 2 or job["warnings"] else "success")
             except requests.HTTPError as exc:
@@ -295,8 +295,9 @@ def create_app(host, capability):
             cfg = config()
             if kind == "restore":
                 try:
-                    opts["path"] = str(assets.resolve_snapshot(opts["path"]).resolve())
-                    available = [d.name for d in assets._schema_dirs(Path(opts["path"]))]
+                    safe_root = Path.home().resolve()
+                    opts["path"] = str(assets.resolve_snapshot(opts["path"], safe_root))
+                    available = [d.name for d in assets._schema_dirs(Path(opts["path"]), safe_root)]
                 except (SystemExit, OSError):
                     raise ValueError("No readable snapshot found at that path.")
                 selected = [k for k in available if not opts["only"] or
@@ -306,7 +307,8 @@ def create_app(host, capability):
                 if not opts["dry_run"]:
                     for key in selected:
                         try:
-                            meta = assets._load_json(Path(opts["path"]) / key / assets.META_FILE)
+                            meta = assets._load_json(
+                                Path(opts["path"]) / key / assets.META_FILE, safe_root)
                         except (OSError, ValueError):
                             raise ValueError("Cannot read schema metadata; check the selected snapshot.")
                         if not isinstance(meta, dict) or meta.get("key") != key:

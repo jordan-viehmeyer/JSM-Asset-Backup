@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -227,6 +228,116 @@ class GuiTests(unittest.TestCase):
                 response = self.post("/operation/backup", {"path": path, "delay": "0.3"})
                 self.assertIn(b"Activity: success", self.wait(response).data)
                 self.assertEqual(run.call_args.kwargs["output"], expected)
+
+    def test_restore_rejects_external_snapshot_schema_and_metadata_symlinks(self):
+        with tempfile.TemporaryDirectory() as outside:
+            external = Path(outside)
+            schema = external / "ASSET"
+            schema.mkdir()
+            (schema / jsm_assets.META_FILE).write_text('{"key": "ASSET"}')
+            root = Path(self.path)
+            cases = [
+                (root / "snapshot", external, True),
+                (root / "snapshot" / "ASSET", schema, True),
+                (root / "snapshot" / "ASSET" / jsm_assets.META_FILE,
+                 schema / jsm_assets.META_FILE, False),
+            ]
+            for link, target, is_dir in cases:
+                with self.subTest(link=link):
+                    link.parent.mkdir(parents=True, exist_ok=True)
+                    link.symlink_to(target, target_is_directory=is_dir)
+                    with patch.object(jsm_assets, "run_restore") as restore:
+                        for dry_run in ("", "on"):
+                            response = self.post("/operation/restore", {
+                                "path": self.path, "delay": "0.3", "dry_run": dry_run})
+                            self.assertIn(b"inside your home directory", response.data)
+                        restore.assert_not_called()
+                    link.unlink()
+
+    def test_restore_rechecks_data_symlinks_after_confirmation(self):
+        path = self.snapshot()
+        schema = Path(path) / "20260101" / "ASSET"
+        (schema / jsm_assets.META_FILE).write_text(
+            '{"key":"ASSET","name":"Assets","object_types":'
+            '[{"name":"Device","id":"1","attributes":[]}]}')
+        with tempfile.TemporaryDirectory() as outside, \
+             patch.object(jsm_assets, "AssetsAPI") as api:
+            external = Path(outside) / "data.json"
+            external.write_text("[]")
+            api.return_value.list_schemas.return_value = [
+                {"objectSchemaKey": "ASSET", "id": "1", "name": "Assets"}]
+            api.return_value.list_object_types.return_value = [{"name": "Device", "id": "1"}]
+            api.return_value.get_type_attributes.return_value = []
+            api.return_value.aql_all.return_value = []
+            review = self.wait(self.post("/operation/restore", {"path": path, "delay": "0.3"}))
+            nonce = re.search(rb'name="nonce" value="([^"]+)', review.data).group(1).decode()
+            (schema / "Device.json").symlink_to(external)
+            dry = self.wait(self.post("/operation/restore", {
+                "path": path, "delay": "0.3", "dry_run": "on"}))
+            self.assertIn(b"Activity: failure", dry.data)
+            done = self.wait(self.post("/confirm", {"nonce": nonce, "confirm": "on"}))
+            self.assertIn(b"Activity: failure", done.data)
+            self.assertEqual(external.read_text(), "[]")
+            api.return_value.create_object.assert_not_called()
+
+    def test_restore_rechecks_schema_symlink_after_confirmation(self):
+        path = self.snapshot()
+        schema = Path(path) / "20260101" / "ASSET"
+        with tempfile.TemporaryDirectory() as outside:
+            external = Path(outside) / "ASSET"
+            external.mkdir()
+            (external / jsm_assets.META_FILE).write_text('{"key":"ASSET"}')
+            review = self.wait(self.post("/operation/restore", {"path": path, "delay": "0.3"}))
+            nonce = re.search(rb'name="nonce" value="([^"]+)', review.data).group(1).decode()
+            (schema / jsm_assets.META_FILE).unlink()
+            schema.rmdir()
+            schema.symlink_to(external, target_is_directory=True)
+            with patch.object(jsm_assets, "AssetsAPI") as api:
+                done = self.wait(self.post("/confirm", {"nonce": nonce, "confirm": "on"}))
+                self.assertIn(b"Activity: failure", done.data)
+                api.assert_not_called()
+
+    def test_restore_allows_contained_links_and_cli_external_paths(self):
+        with tempfile.TemporaryDirectory() as outside:
+            external = Path(outside)
+            schema = external / "ASSET"
+            schema.mkdir()
+            (schema / jsm_assets.META_FILE).write_text('{"key":"ASSET"}')
+            self.assertEqual(jsm_assets.resolve_snapshot(outside), external)
+            self.snapshot()
+            link = Path(self.path) / "20260102"
+            link.symlink_to(Path(self.path) / "20260101", target_is_directory=True)
+            with patch.object(jsm_assets, "run_restore", return_value=0) as restore:
+                result = self.wait(self.post("/operation/restore", {
+                    "path": str(link), "delay": "0.3", "dry_run": "on"}))
+                self.assertIn(b"Activity: success", result.data)
+                self.assertEqual(restore.call_args.kwargs["path"],
+                                 str(Path(self.path) / "20260101"))
+
+    def test_restore_rejects_external_keymap_symlink(self):
+        path = self.snapshot()
+        schema = Path(path) / "20260101" / "ASSET"
+        (schema / jsm_assets.META_FILE).write_text(
+            '{"key":"ASSET","name":"Assets","object_types":[]}')
+        with tempfile.TemporaryDirectory() as outside, \
+             patch.object(jsm_assets, "AssetsAPI") as api, \
+             patch.object(jsm_assets, "datetime") as clock:
+            external = Path(outside) / "keymap.json"
+            external.write_text("unchanged")
+            def create_keymap_link(*args):
+                (schema.parent / "_restore_keymap_20260101T000000Z.json").symlink_to(external)
+                return datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+            clock.now.side_effect = create_keymap_link
+            api.return_value.list_schemas.return_value = [
+                {"objectSchemaKey": "ASSET", "id": "1", "name": "Assets"}]
+            api.return_value.list_object_types.return_value = []
+            review = self.wait(self.post("/operation/restore", {"path": path, "delay": "0.3"}))
+            nonce = re.search(rb'name="nonce" value="([^"]+)', review.data).group(1).decode()
+            done = self.wait(self.post("/confirm", {"nonce": nonce, "confirm": "on"}))
+            self.assertIn(b"Activity: failure", done.data)
+            self.assertTrue(clock.now.called)
+            self.assertEqual(external.read_text(), "unchanged")
 
     def test_responsiveness_baseline(self):
         release = threading.Event()

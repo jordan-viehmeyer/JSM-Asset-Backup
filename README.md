@@ -95,6 +95,8 @@ Enter schema keys one per line, or leave them blank for all. Azure upload uses
 the same environment settings and optional packages as the CLI. Restore accepts
 only local files; download Azure snapshots first. GUI backup and restore paths
 must be inside your home directory both before and after following symlinks.
+Restore snapshots, schema folders, data files, and keymaps must also resolve
+inside your home directory.
 Relative paths are interpreted from the directory where you launched the tool;
 the default backup path must therefore also be inside your home directory.
 The CLI can use paths outside the home directory. The restore form defaults to
