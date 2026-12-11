@@ -543,29 +543,41 @@ def run_backup(cfg: Config, *, output: str, only: list[str], azure: bool,
 
 # ── Restore ─────────────────────────────────────────────────────────
 
-def _load_json(path: Path):
-    return json.loads(path.read_text(encoding="utf-8"))
+def _restore_path(path: Path, safe_root: Path | None) -> Path:
+    if safe_root is None:
+        return path
+    resolved = path.resolve()
+    if resolved != safe_root and safe_root not in resolved.parents:
+        raise ValueError("Restore paths must remain inside your home directory.")
+    return resolved
 
 
-def _schema_dirs(root: Path) -> list[Path]:
+def _load_json(path: Path, safe_root: Path | None = None):
+    return json.loads(_restore_path(path, safe_root).read_text(encoding="utf-8"))
+
+
+def _schema_dirs(root: Path, safe_root: Path | None = None) -> list[Path]:
+    root = _restore_path(root, safe_root)
     return sorted(
         d for d in root.iterdir()
-        if d.is_dir() and (d / META_FILE).exists()
+        if _restore_path(d, safe_root).is_dir()
+        and _restore_path(d / META_FILE, safe_root).exists()
     )
 
 
-def resolve_snapshot(path: str) -> Path:
+def resolve_snapshot(path: str, safe_root: Path | None = None) -> Path:
     """Accept a snapshot folder, or a parent of snapshots (newest is used)."""
-    root = Path(path).expanduser()
+    root = _restore_path(Path(path).expanduser(), safe_root)
     if not root.is_dir():
         raise SystemExit(f"Not a directory: {root}")
-    if _schema_dirs(root):
+    if _schema_dirs(root, safe_root):
         return root
-    snaps = sorted(d for d in root.iterdir() if d.is_dir() and _schema_dirs(d))
+    snaps = sorted(d for d in root.iterdir()
+                   if _restore_path(d, safe_root).is_dir() and _schema_dirs(d, safe_root))
     if not snaps:
         raise SystemExit(f"No backup found in {root} (no {META_FILE} files)")
     log.info(f"Using newest snapshot: {snaps[-1].name}")
-    return snaps[-1]
+    return _restore_path(snaps[-1], safe_root)
 
 
 def _order_types(types: list[dict]) -> list[dict]:
@@ -592,10 +604,11 @@ def _order_types(types: list[dict]) -> list[dict]:
 
 class Restorer:
     def __init__(self, api: AssetsAPI, *, create_structure: bool,
-                 overwrite: bool):
+                 overwrite: bool, safe_root: Path | None = None):
         self.api = api
         self.create_structure = create_structure
         self.overwrite = overwrite
+        self.safe_root = safe_root
         self.keymap: dict[str, dict[str, str]] = {}  # schema key -> old -> new
         self.stats = {"created": 0, "updated": 0, "skipped": 0, "failed": 0,
                       "unrestorable_values": 0, "unresolved_refs": 0}
@@ -687,7 +700,7 @@ class Restorer:
 
     # objects --------------------------------------------------------
     def restore_schema(self, sdir: Path, dry_run: bool):
-        meta = _load_json(sdir / META_FILE)
+        meta = _load_json(sdir / META_FILE, self.safe_root)
         skey, sname = meta["key"], meta["name"]
         log.info(f"\n{'─' * 50}\nSchema {sname} ({skey})")
 
@@ -749,14 +762,14 @@ class Restorer:
         pending: list[tuple[str, str, dict[str, list[str]]]] = []
         for t in types:
             name = t["name"]
-            path = sdir / f"{_safe(name)}.json"
+            path = _restore_path(sdir / f"{_safe(name)}.json", self.safe_root)
             if not path.exists():
                 continue
             if name not in tmap:
                 log.warning(f"  {name}: type missing in target, skipped "
                             "(use --create-structure)")
                 continue
-            records = _load_json(path)
+            records = _load_json(path, self.safe_root)
             log.info(f"  {name}: {len(records)} record(s)")
             self._restore_type(t, records, tmap[name], amap[name],
                                existing[name], keymap, pending)
@@ -846,8 +859,8 @@ class Restorer:
 
     def _dry_run_report(self, sdir, types, tmap):
         for t in types:
-            path = sdir / f"{_safe(t['name'])}.json"
-            n = len(_load_json(path)) if path.exists() else 0
+            path = _restore_path(sdir / f"{_safe(t['name'])}.json", self.safe_root)
+            n = len(_load_json(path, self.safe_root)) if path.exists() else 0
             status = "exists" if t["name"] in tmap else (
                 "would create" if self.create_structure else "MISSING (skipped)")
             log.info(f"  [dry-run] {t['name']}: {n} record(s), "
@@ -856,9 +869,9 @@ class Restorer:
 
 def run_restore(cfg: Config, *, path: str, only: list[str],
                 create_structure: bool, overwrite: bool, dry_run: bool,
-                assume_yes: bool, delay: float) -> int:
-    snap = resolve_snapshot(path)
-    dirs = _schema_dirs(snap)
+                assume_yes: bool, delay: float, safe_root: Path | None = None) -> int:
+    snap = resolve_snapshot(path, safe_root)
+    dirs = _schema_dirs(snap, safe_root)
     if only:
         wanted = {k.upper() for k in only}
         dirs = [d for d in dirs if d.name.upper() in wanted]
@@ -876,7 +889,8 @@ def run_restore(cfg: Config, *, path: str, only: list[str],
             return 1
 
     api = AssetsAPI(cfg, delay)
-    r = Restorer(api, create_structure=create_structure, overwrite=overwrite)
+    r = Restorer(api, create_structure=create_structure, overwrite=overwrite,
+                 safe_root=safe_root)
     log.info(f"Restoring {snap} -> {cfg.site}"
              f"{'  (dry run)' if dry_run else ''}")
     for d in dirs:
@@ -886,8 +900,8 @@ def run_restore(cfg: Config, *, path: str, only: list[str],
         return 0
 
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    km = snap / f"_restore_keymap_{ts}.json"
-    km.write_text(json.dumps(r.keymap, indent=2), encoding="utf-8")
+    km = _restore_path(snap / f"_restore_keymap_{ts}.json", safe_root)
+    _write_bytes(km, json.dumps(r.keymap, indent=2).encode("utf-8"))
     log.info(f"\n{'─' * 50}\nRestore finished: {r.stats}")
     log.info(f"Old-key -> new-key mapping written to {km}")
     if r.stats["unrestorable_values"]:
@@ -899,6 +913,15 @@ def run_restore(cfg: Config, *, path: str, only: list[str],
 # ── CLI ─────────────────────────────────────────────────────────────
 
 def main():
+    if sys.argv[1:] == ["--gui"]:
+        try:
+            from jsm_gui import launch
+        except ImportError as exc:
+            print("GUI dependencies missing; install requirements-gui.txt",
+                  file=sys.stderr)
+            sys.exit(1)
+        launch()
+        return
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s  %(levelname)-5s  %(message)s",

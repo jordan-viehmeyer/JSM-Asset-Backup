@@ -75,6 +75,93 @@ variables set in your shell take precedence over `.env`.
 
 ---
 
+## Local browser interface
+
+The GUI is optional; the existing CLI and its dependencies are unchanged.
+After installing the main requirements and configuring `.env` as above:
+
+```bash
+pip install -r requirements-gui.txt
+python3 jsm_assets.py --gui
+```
+
+The tool opens a browser and prints a private URL. If the browser does not open,
+copy that entire URL into a browser on the same machine. Keep it private; anyone
+who obtains it can operate the GUI. Stop the service with Ctrl-C. It listens only
+on `127.0.0.1` on an automatically chosen port using Waitress, not the Flask
+debugger or development server. Do not proxy or forward the port.
+
+Enter schema keys one per line, or leave them blank for all. Azure upload uses
+the same environment settings and optional packages as the CLI. Restore accepts
+only local files; download Azure snapshots first. GUI backup and restore paths
+must be inside your home directory both before and after following symlinks.
+Restore snapshots, schema folders, data files, and keymaps must also resolve
+inside your home directory.
+Relative paths are interpreted from the directory where you launched the tool;
+the default backup path must therefore also be inside your home directory.
+The CLI can use paths outside the home directory. The restore form defaults to
+dry run, with overwrite and structure creation off. Review the dry-run results,
+then uncheck dry run to review the resolved snapshot, target site, schemas and
+write options. Before confirmation, the GUI verifies that the site's cloud ID
+and accessible workspace match any configured IDs, and shows the workspace.
+This verification makes API calls even when IDs are configured. Every real
+restore requires a separate explicit confirmation.
+The [restore limitations](#limitations) apply equally to the GUI.
+
+Operations run in a background thread; the activity area polls for status.
+Success, partial results/warnings, and failure are distinct. Backup summaries
+and restore keymaps remain on disk at the locations shown in activity. A failed
+run may already have written files or Jira data. Warnings can include skipped
+or unrestorable values, so review them before relying on a run.
+
+The service validates Host and Origin, uses a per-launch capability (initially in
+the URL fragment, then kept in origin-scoped session storage and sent in a
+custom request header), a signed same-site session and CSRF tokens.
+Templates escape displayed data and errors do not include raw API responses.
+This is not a multi-user security boundary against a privileged local user,
+browser extensions, shared browser profiles, or anyone who can read the terminal
+or access your files. Use a private account and machine, protect the printed URL,
+and protect backups as sensitive data. Configuration comes from the same
+environment and `.env` precedence as the CLI; the GUI does not accept a custom
+Atlassian endpoint or credentials.
+
+### Responsiveness check
+
+Run the repeatable, mocked-operation baseline and focused tests with:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+The baseline verifies that a mocked backup has started, then keeps it running
+while issuing 100 alternating home and invalid-form requests after 20 warmups.
+It measures each response with a monotonic clock and asserts that the 95th
+percentile is under 200 ms. A browser-side timing check can be run from the
+console after opening the private GUI URL:
+
+```js
+const csrf = document.querySelector('input[name=csrf]').value;
+const capability = sessionStorage.getItem('jsm-capability');
+const times = [];
+for (let i = 0; i < 120; i++) {
+  const start = performance.now();
+  if (i % 2) await fetch('/operation/backup', {
+    method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded', 'X-JSM-Capability': capability},
+    body: new URLSearchParams({csrf, path: '~', delay: 'invalid'})
+  });
+  else await fetch('/app', {headers: {'X-JSM-Capability': capability}});
+  if (i >= 20) times.push(performance.now() - start);
+}
+times.sort((a, b) => a - b);
+console.log({p95_ms: times[94], max_ms: times[99]});
+```
+
+These are local response timings, not network/API completion guarantees.
+Actual results depend on the machine, filesystem, browser, network and Atlassian
+or Azure services; the CLI's API delays and rate limits still apply.
+
+---
+
 ## 4. Backup
 
 ```bash
